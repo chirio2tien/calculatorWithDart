@@ -75,6 +75,38 @@ class CalculatorPage extends StatefulWidget {
 class _CalculatorPageState extends State<CalculatorPage> {
   final controller = CalculatorController(locale: 'vi_VN');
 
+  final TextEditingController _exprController = TextEditingController();
+  bool _advancedMode = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _syncFromController();
+  }
+
+  void _syncFromController() {
+    _exprController.text = controller.displayExpression;
+    _exprController.selection =
+        TextSelection.collapsed(offset: _exprController.text.length);
+  }
+
+  int get _cursorIndex =>
+      _exprController.selection.baseOffset.clamp(0, _exprController.text.length);
+
+  void _syncUserInputToController() {
+    // ghi lại biểu thức user sửa trực tiếp
+    final text = _exprController.text;
+
+    controller.clearEntry();
+    controller
+      ..clearEntry()
+      ..clearAll(); // clear hết rồi set expression mới
+    //  dùng insertAtCursor cả chuỗi
+    for (int i = 0; i < text.length; i++) {
+      controller.insertAtCursor(text[i], i);
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     final cs = Theme.of(context).colorScheme;
@@ -103,12 +135,58 @@ class _CalculatorPageState extends State<CalculatorPage> {
                 _Header(onToggleTheme: widget.onToggleTheme),
                 const SizedBox(height: 12),
                 _Display(
-                  expression: controller.displayExpression,
+                  controller: _exprController,
                   preview: controller.displayPreview,
+                  onChanged: (_) {
+                    // mỗi lần user gõ, chỉ update preview khi cần
+                    _syncUserInputToController();
+                    setState(() {
+                      controller.updatePreview();
+                    });
+                  },
                 ),
                 const SizedBox(height: 8),
-                // Keypad được phân chia bằng Expanded rows -> không overflow
-                Expanded(child: _Keypad(onTap: _handleKey)),
+                Row(
+                  children: [
+                    Text(
+                      _advancedMode ? 'Chế độ nâng cao' : 'Cơ bản',
+                      style: Theme.of(context).textTheme.bodyMedium?.copyWith(
+                            color: isDark ? Colors.white70 : Colors.black54,
+                            fontWeight: FontWeight.w600,
+                          ),
+                    ),
+                    const SizedBox(width: 8),
+                    IconButton(
+                      tooltip: 'Bật/tắt phím nâng cao',
+                      onPressed: () {
+                        setState(() {
+                          _advancedMode = !_advancedMode;
+                        });
+                      },
+                      icon: Icon(
+                        _advancedMode
+                            ? Icons.fullscreen_exit
+                            : Icons.fullscreen,
+                      ),
+                    ),
+                    const Spacer(),
+                  ],
+                ),
+                const SizedBox(height: 4),
+                Expanded(
+                  child: Column(
+                    children: [
+                      if (_advancedMode)
+                        _AdvancedRow(onTap: _handleKey),
+                      Expanded(
+                        child: _Keypad(
+                          onTap: _handleKey,
+                          compact: _advancedMode,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
               ],
             ),
           ),
@@ -119,6 +197,9 @@ class _CalculatorPageState extends State<CalculatorPage> {
 
   void _handleKey(String key) {
     setState(() {
+      _syncUserInputToController();
+      final cursor = _cursorIndex;
+
       switch (key) {
         case 'C':
           controller.clearAll();
@@ -127,35 +208,74 @@ class _CalculatorPageState extends State<CalculatorPage> {
           controller.clearEntry();
           break;
         case '⌫':
-          controller.backspace();
+          controller.backspaceAtCursor(cursor);
           break;
         case '+/−':
-          controller.toggleSign();
+          controller.toggleSignAtCursor(cursor);
           break;
         case '%':
-          controller.percent();
+          controller.percentAtCursor();
           break;
         case '.':
-          controller.inputDot();
+          controller.inputDotAtCursor(cursor);
           break;
         case '+':
-          controller.setOperator(Operator.add);
-          break;
         case '−':
-          controller.setOperator(Operator.subtract);
-          break;
         case '×':
-          controller.setOperator(Operator.multiply);
-          break;
         case '÷':
-          controller.setOperator(Operator.divide);
+          controller.insertAtCursor(
+            key == '×'
+                ? '*'
+                : key == '÷'
+                    ? '/'
+                    : key == '−'
+                        ? '-'
+                        : key,
+            cursor,
+          );
           break;
         case '=':
           controller.evaluate();
           break;
+
+        // phím nâng cao
+        case 'sin':
+          controller.insertAtCursor('sin(', cursor);
+          break;
+        case 'cos':
+          controller.insertAtCursor('cos(', cursor);
+          break;
+        case 'tan':
+          controller.insertAtCursor('tan(', cursor);
+          break;
+        case 'x²':
+          controller.insertAtCursor('^2', cursor);
+          break;
+        case 'x^y':
+          controller.insertAtCursor('^', cursor);
+          break;
+        case '√x':
+          controller.insertAtCursor('√(', cursor);
+          break;
+        case 'π':
+          controller.insertAtCursor('π', cursor);
+          break;
+        case 'e':
+          controller.insertAtCursor('e', cursor);
+          break;
+        case '(':
+        case ')':
+          controller.insertAtCursor(key, cursor);
+          break;
+
         default:
-          controller.inputDigit(key);
+          if (RegExp(r'^\d$').hasMatch(key)) {
+            controller.inputDigitAtCursor(key, cursor);
+          }
       }
+
+      controller.updatePreview();
+      _syncFromController();
     });
   }
 }
@@ -193,7 +313,6 @@ class _Header extends StatelessWidget {
           ),
         ),
         const Spacer(),
-        // Nút đổi theme THẬT (bấm là đổi ngay)
         Container(
           decoration: BoxDecoration(
             color: isDark ? Colors.white : Colors.black,
@@ -221,9 +340,15 @@ class _Header extends StatelessWidget {
 }
 
 class _Display extends StatelessWidget {
-  const _Display({required this.expression, required this.preview});
-  final String expression;
+  const _Display({
+    required this.controller,
+    required this.preview,
+    required this.onChanged,
+  });
+
+  final TextEditingController controller;
   final String preview;
+  final ValueChanged<String> onChanged;
 
   @override
   Widget build(BuildContext context) {
@@ -256,14 +381,30 @@ class _Display extends StatelessWidget {
         crossAxisAlignment: CrossAxisAlignment.end,
         mainAxisSize: MainAxisSize.min,
         children: [
-          FittedBox(
-            fit: BoxFit.scaleDown,
-            child: Text(
-              expression,
-              textAlign: TextAlign.right,
-              style: Theme.of(context).textTheme.displayLarge?.copyWith(
-                    color: isDark ? Colors.white : Colors.black,
+          SizedBox(
+            height: 52,
+            child: FittedBox(
+              fit: BoxFit.scaleDown,
+              alignment: Alignment.centerRight,
+              child: SizedBox(
+                width: MediaQuery.of(context).size.width - 64,
+                child: TextField(
+                  controller: controller,
+                  textAlign: TextAlign.right,
+                  maxLines: 1,
+                  decoration: const InputDecoration(
+                    border: InputBorder.none,
+                    isDense: true,
+                    contentPadding: EdgeInsets.zero,
                   ),
+                  style:
+                      Theme.of(context).textTheme.displayLarge?.copyWith(
+                            color:
+                                isDark ? Colors.white : Colors.black,
+                          ),
+                  onChanged: onChanged,
+                ),
+              ),
             ),
           ),
           const SizedBox(height: 8),
@@ -274,7 +415,8 @@ class _Display extends StatelessWidget {
                 preview,
                 textAlign: TextAlign.right,
                 style: Theme.of(context).textTheme.titleLarge?.copyWith(
-                      color: isDark ? Colors.white70 : Colors.black54,
+                      color:
+                          isDark ? Colors.white70 : Colors.black54,
                       fontWeight: FontWeight.w600,
                     ),
               ),
@@ -285,37 +427,106 @@ class _Display extends StatelessWidget {
   }
 }
 
-class _Keypad extends StatelessWidget {
-  const _Keypad({required this.onTap});
+class _AdvancedRow extends StatelessWidget {
+  const _AdvancedRow({required this.onTap});
   final void Function(String) onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final cs = Theme.of(context).colorScheme;
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+
+    final style = ElevatedButton.styleFrom(
+      elevation: 0,
+      backgroundColor:
+          isDark ? cs.surface.withValues(alpha: 0.7) : cs.primary.withValues(alpha: 0.06),
+      foregroundColor: isDark ? Colors.white : Colors.black87,
+      padding: EdgeInsets.zero,
+      visualDensity: VisualDensity.compact,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(16),
+      ),
+      side: BorderSide(
+        color: isDark ? Colors.white.withOpacity(0.27) : cs.primary.withOpacity(0.3), width: 1,
+      ),
+    );
+
+    final labels = [
+      'sin',
+      'cos',
+      'tan',
+      'x²',
+      'x^y',
+      '√x',
+      '(',
+      ')',
+      'π',
+      'e',
+    ];
+
+    return SizedBox(
+      height: 46,
+      child: Row(
+        children: [
+          for (final label in labels)
+            Expanded(
+              child: Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 2),
+                child: ElevatedButton(
+                  style: style,
+                  onPressed: () => onTap(label),
+                  child: FittedBox(
+                    fit: BoxFit.scaleDown,
+                    child: Text(
+                      label,
+                      style: const TextStyle(
+                        fontSize: 16,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+            ),
+        ],
+      ),
+    );
+  }
+}
+
+class _Keypad extends StatelessWidget {
+  const _Keypad({required this.onTap, required this.compact});
+  final void Function(String) onTap;
+  final bool compact;
 
   bool _isDigit(String label) => RegExp(r'^\d$').hasMatch(label);
 
-  ButtonStyle _keyStyle(BuildContext context, {required bool isDigit, bool emphasis = false}) {
+  ButtonStyle _keyStyle(BuildContext context,
+      {required bool isDigit, bool emphasis = false}) {
     final cs = Theme.of(context).colorScheme;
     final isDark = Theme.of(context).brightness == Brightness.dark;
 
     Color bg = isDigit
         ? (isDark ? Colors.white : Colors.black.withValues(alpha: 0.06))
         : (isDark ? cs.primary.withValues(alpha: 0.28) : cs.primary.withValues(alpha: 0.12));
-    Color fg = isDigit
-        ? Colors.black
-        : (isDark ? Colors.white : Colors.black);
+    Color fg =
+        isDigit ? Colors.black : (isDark ? Colors.white : Colors.black);
 
     return ElevatedButton.styleFrom(
       elevation: emphasis ? 2 : 0,
       backgroundColor: bg,
       foregroundColor: fg,
-      padding: EdgeInsets.zero, // tránh tăng chiều cao do padding
-      visualDensity: VisualDensity.compact, // gọn hơn chiều dọc
+      padding: EdgeInsets.zero,
+      visualDensity: compact ? VisualDensity.compact : VisualDensity.standard,
       shape: RoundedRectangleBorder(
         borderRadius: BorderRadius.circular(16),
-        side: BorderSide(color: bg.withValues(alpha: 0.20), width: 1),
+        side: BorderSide(color: bg.withValues(alpha: 0.3), width: 1),
       ),
     );
   }
 
-  Widget _key(BuildContext context, String label, {bool wide = false, bool emphasis = false}) {
+  Widget _key(BuildContext context, String label,
+      {bool wide = false, bool emphasis = false}) {
     final cs = Theme.of(context).colorScheme;
     final isDigit = _isDigit(label) || label == '0';
 
@@ -326,7 +537,7 @@ class _Keypad extends StatelessWidget {
         backgroundColor: cs.secondary,
         foregroundColor: Colors.black,
         padding: EdgeInsets.zero,
-        visualDensity: VisualDensity.compact,
+        visualDensity: compact ? VisualDensity.compact : VisualDensity.standard,
         shape: RoundedRectangleBorder(
           borderRadius: BorderRadius.circular(16),
           side: BorderSide(color: cs.secondary.withValues(alpha: 0.3), width: 1),
@@ -344,7 +555,7 @@ class _Keypad extends StatelessWidget {
         child: Text(
           label,
           style: TextStyle(
-            fontSize: 22,
+            fontSize: compact ? 18 : 22,
             fontWeight: emphasis ? FontWeight.w800 : FontWeight.w700,
             letterSpacing: 0.2,
           ),
@@ -356,14 +567,13 @@ class _Keypad extends StatelessWidget {
       flex: wide ? 2 : 1,
       child: Padding(
         padding: const EdgeInsets.all(6.0),
-        child: SizedBox.expand(child: child), // nút tự giãn đúng với ô, không overflow
+        child: SizedBox.expand(child: child),
       ),
     );
   }
 
   @override
   Widget build(BuildContext context) {
-    // 6 hàng Expanded -> không bao giờ tràn theo chiều dọc
     return Column(
       children: [
         Expanded(
@@ -412,7 +622,7 @@ class _Keypad extends StatelessWidget {
               _key(context, '+/−'),
               _key(context, '0', wide: true),
               _key(context, '.'),
-              _key(context, '='),
+              _key(context, '=', emphasis: true),
             ],
           ),
         ),

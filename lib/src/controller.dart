@@ -1,14 +1,12 @@
+import 'dart:math' as math;
 import 'package:intl/intl.dart';
-
-enum Operator { add, subtract, multiply, divide }
 
 class CalculatorController {
   final String locale;
   late final NumberFormat _nf;
 
-  String _left = '0';
-  String _right = '';
-  Operator? _op;
+  String _expression = '';
+  String _preview = '';
   bool _hasError = false;
 
   CalculatorController({String? locale})
@@ -16,225 +14,362 @@ class CalculatorController {
     _nf = NumberFormat.decimalPattern(this.locale);
   }
 
-  // Nhập liệu
-  void inputDigit(String d) {
-    if (_hasError) return;
-    if (!_isDigit(d)) return;
-    if (_op == null) {
-      _left = _appendDigit(_left, d);
-    } else {
-      final base = _right.isEmpty ? '0' : _right;
-      _right = _appendDigit(base, d);
+  // ================== getters cho UI ==================
+
+  String get displayExpression => _expression.isEmpty ? '0' : _expression;
+  String get displayPreview => _preview;
+  bool get hasError => _hasError;
+
+  // ================== thao tác theo cursor ==================
+
+  void insertAtCursor(String text, int cursorIndex) {
+    if (_hasError) _clearError();
+    if (cursorIndex < 0 || cursorIndex > _expression.length) {
+      cursorIndex = _expression.length;
+    }
+    String next = _expression.substring(0, cursorIndex) +
+      text +
+      _expression.substring(cursorIndex);
+      final idx = cursorIndex; 
+    
+    if (text.length == 1 && RegExp(r'^\d$').hasMatch(text)) {
+    int startNum = idx;
+    while (startNum > 0 &&
+        RegExp(r'[0-9.]').hasMatch(next[startNum - 1])) {
+      startNum--;
+    }
+    int endNum = idx + text.length;
+    while (endNum < next.length &&
+        RegExp(r'[0-9.]').hasMatch(next[endNum])) {
+      endNum++;
+    }
+    final numberToken = next.substring(startNum, endNum);
+
+    if (RegExp(r'^0\d+$').hasMatch(numberToken)) {
+      final cleaned = numberToken.replaceFirst(RegExp(r'^0+'), '');
+      next = next.substring(0, startNum) +
+          cleaned +
+          next.substring(endNum);
     }
   }
 
-  void inputDot() {
-    if (_hasError) return;
-    if (_op == null) {
-      if (!_left.contains('.')) _left = '$_left.';
-    } else {
-      if (_right.isEmpty) {
-        _right = '0.';
-      } else if (!_right.contains('.')) {
-        _right = '$_right.';
-      }
-    }
+  _expression = next;
   }
 
-  void setOperator(Operator op) {
-    if (_hasError) return;
-
-    if (_op != null && _right.isEmpty) {
-      _op = op;
+  void backspaceAtCursor(int cursorIndex) {
+    if (_hasError) {
+      clearAll();
       return;
     }
+    if (_expression.isEmpty) return;
 
-    final preview = _tryEvaluate();
-    if (preview != null) {
-      _left = _normalize(preview);
-      _right = '';
-    }
-    _op = op;
-  }
-
-  void toggleSign() {
-    if (_hasError) return;
-    if (_op == null) {
-      _left = _negate(_left);
+    if (cursorIndex <= 0 || cursorIndex > _expression.length) {
+      // xoá cuối
+      _expression = _expression.substring(0, _expression.length - 1);
     } else {
-      final base = _right.isEmpty ? '0' : _right;
-      _right = _negate(base);
-      if (_right == '0') _right = '';
-    }
-  }
-
-  void percent() {
-    if (_hasError) return;
-    if (_op == null) {
-      final v = (_toDouble(_left) ?? 0) / 100.0;
-      _left = _normalize(v);
-    } else {
-      final base = _right.isEmpty ? '0' : _right;
-      final v = (_toDouble(base) ?? 0) / 100.0;
-      _right = _normalize(v);
-      if (_right == '0') _right = '';
-    }
-  }
-
-  void backspace() {
-    if (_hasError) return;
-    if (_op == null) {
-      _left = _bksp(_left);
-    } else {
-      final base = _right.isEmpty ? '0' : _right;
-      _right = _bksp(base);
-      if (_right == '0') _right = '';
+      _expression = _expression.substring(0, cursorIndex - 1) +
+          _expression.substring(cursorIndex);
     }
   }
 
   void clearEntry() {
-    if (_hasError) return;
-    if (_op == null) {
-      _left = '0';
-    } else {
-      _right = '';
+    if (_hasError) {
+      clearAll();
+      return;
     }
+    _expression = '';
+    _preview = '';
   }
 
   void clearAll() {
-    _left = '0';
-    _right = '';
-    _op = null;
+    _expression = '';
+    _preview = '';
     _hasError = false;
   }
 
+  void toggleSignAtCursor(int cursorIndex) {
+    if (_hasError) _clearError();
+    if (_expression.isEmpty) return;
+    // đơn giản: đảo dấu toàn biểu thức
+    if (_expression.startsWith('-')) {
+      _expression = _expression.substring(1);
+    } else {
+      _expression = '-$_expression';
+    }
+  }
+
+  void percentAtCursor() {
+    if (_hasError) _clearError();
+    if (_expression.isEmpty) return;
+    // đơn giản: coi cả biểu thức như số, chia 100
+    final v = double.tryParse(_expression.replaceAll(',', '.'));
+    if (v == null) {
+      _setError('Lỗi %');
+      return;
+    }
+    final r = v / 100.0;
+    _expression = _formatNumber(r, normalize: true);
+  }
+
+  void inputDigitAtCursor(String d, int cursorIndex) {
+    if (!RegExp(r'^\d$').hasMatch(d)) return;
+    insertAtCursor(d, cursorIndex);
+  }
+
+  void inputDotAtCursor(int cursorIndex) {
+    insertAtCursor('.', cursorIndex);
+  }
+
+  // ================== evaluate ==================
+
   void evaluate() {
     if (_hasError) return;
-    final result = _tryEvaluate();
-    if (result == null) return;
-    _left = _normalize(result);
-    _right = '';
-    _op = null;
-  }
-
-  // Hiển thị
-  String get displayExpression {
-    final left = _formatForDisplay(_left);
-    final op = _opSymbol(_op);
-    if (_op == null) return left;
-    if (_right.isEmpty) return '$left$op';
-    final right = _formatForDisplay(_right);
-    return '$left$op$right';
-  }
-
-  String get displayPreview {
-    if (_hasError) return '= Error';
-    final preview = _tryEvaluate();
-    if (preview == null) return '';
-    return '= ${_formatNumber(preview)}';
-  }
-
-  // Nội bộ
-  bool _isDigit(String d) => RegExp(r'^[0-9]$').hasMatch(d);
-
-  String _appendDigit(String current, String d) {
-    if (current == '0') return d;
-    return current + d;
-  }
-
-  String _negate(String n) {
-    if (n.isEmpty || n == '0') return '0';
-    return n.startsWith('-') ? n.substring(1) : '-$n';
-  }
-
-  String _bksp(String n) {
-    if (n.isEmpty) return '0';
-    if (n.length <= 1) return '0';
-    final s = n.substring(0, n.length - 1);
-    if (s == '-' || s.isEmpty) return '0';
-    return s;
-  }
-
-  double? _toDouble(String s) {
-    if (s.isEmpty) return 0;
-    return double.tryParse(s);
-  }
-
-  String _normalize(double v) {
-    var s = v.toStringAsPrecision(12);
-    if (s.contains('e') || s.contains('E')) {
-      s = v.toStringAsFixed(12);
+    final raw = _expression.trim();
+    if (raw.isEmpty) return;
+    try {
+      final result = _evalExpression(raw);
+      _preview = _expression;
+      _expression = _formatNumber(result, normalize: true);
+    } catch (e) {
+      _setError('Lỗi cú pháp');
     }
-    if (s.contains('.')) {
-      s = s.replaceFirst(RegExp(r'\.?0+$'), '');
-    }
-    if (s == '-0') s = '0';
-    return s;
   }
 
-  String _formatNumber(double value) => _nf.format(value);
-
-  String _formatForDisplay(String raw) {
-    if (raw.isEmpty) return '0';
-    final isNeg = raw.startsWith('-');
-    var s = isNeg ? raw.substring(1) : raw;
-
-    String intPart = s;
-    String fracPart = '';
-    if (s.contains('.')) {
-      final parts = s.split('.');
-      intPart = parts[0];
-      fracPart = parts.length > 1 ? parts[1] : '';
+  void updatePreview() {
+    if (_hasError) return;
+    final raw = _expression.trim();
+    if (raw.isEmpty) {
+      _preview = '';
+      return;
     }
-
-    final intNum = int.tryParse(intPart) ?? 0;
-    final intFormatted = _nf.format(intNum);
-
-    if (fracPart.isNotEmpty) {
-      final frac = _trimRightZeros(fracPart);
-      if (frac.isEmpty) return '${isNeg ? '-' : ''}$intFormatted,';
-      return '${isNeg ? '-' : ''}$intFormatted,$frac';
+    try {
+      final v = _evalExpression(raw);
+      _preview = '= ${_formatNumber(v)}';
+    } catch (_) {
+      _preview = '';
     }
-
-    return '${isNeg ? '-' : ''}$intFormatted';
   }
 
-  String _trimRightZeros(String s) => s.replaceFirst(RegExp(r'0+$'), '');
+  // ================== helpers ==================
 
-  double? _tryEvaluate() {
-    if (_op == null || _right.isEmpty) return null;
-    final a = _toDouble(_left) ?? 0;
-    final b = _toDouble(_right) ?? 0;
-    switch (_op) {
-      case Operator.add:
-        return a + b;
-      case Operator.subtract:
-        return a - b;
-      case Operator.multiply:
-        return a * b;
-      case Operator.divide:
-        if (b == 0) {
-          _hasError = true;
-          return null;
+  void _setError(String msg) {
+    _hasError = true;
+    _preview = msg;
+  }
+
+  void _clearError() {
+    _hasError = false;
+    if (_preview.startsWith('Lỗi')) _preview = '';
+  }
+
+  String _formatNumber(double value, {bool normalize = false}) {
+    if (normalize) {
+      // bỏ .0, trailing zeros
+      var s = value.toStringAsPrecision(12);
+      if (s.contains('e') || s.contains('E')) {
+        s = value.toStringAsFixed(12);
+      }
+      if (s.contains('.')) {
+        s = s.replaceFirst(RegExp(r'\.?0+$'), '');
+      }
+      if (s == '-0') s = '0';
+      final v = double.tryParse(s) ?? value;
+      return _nf.format(v);
+    } else {
+      return _nf.format(value);
+    }
+  }
+
+  // ================== parser & evaluator nâng cao ==================
+  // Hỗ trợ: + - * / ^, sin(), cos(), tan(), sqrt()/√(), pi, e, ngoặc ()
+
+  double _evalExpression(String expr) {
+    var s = expr
+        .replaceAll('×', '*')
+        .replaceAll('÷', '/')
+        .replaceAll('−', '-')
+        .replaceAll('π', 'pi')
+        .replaceAll('√', 'sqrt');
+
+    s = s.replaceAll(' ', '');
+
+    final output = <String>[];
+    final opStack = <String>[];
+
+    bool isFunc(String t) =>
+        t == 'sin' || t == 'cos' || t == 'tan' || t == 'sqrt';
+
+    int prec(String op) {
+      switch (op) {
+        case '+':
+        case '-':
+          return 1;
+        case '*':
+        case '/':
+          return 2;
+        case '^':
+          return 3;
+        default:
+          return 0;
+      }
+    }
+
+    bool isRightAssoc(String op) => op == '^';
+
+    int i = 0;
+    while (i < s.length) {
+      final ch = s[i];
+
+      // số
+      if (RegExp(r'[\d.]').hasMatch(ch)) {
+        int j = i + 1;
+        while (j < s.length && RegExp(r'[\d.]').hasMatch(s[j])) {
+          j++;
         }
-        return a / b;
-      default:
-        return null;
-    }
-  }
+        output.add(s.substring(i, j));
+        i = j;
+        continue;
+      }
 
-  String _opSymbol(Operator? op) {
-    switch (op) {
-      case Operator.add:
-        return '+';
-      case Operator.subtract:
-        return '−';
-      case Operator.multiply:
-        return '×';
-      case Operator.divide:
-        return '÷';
-      default:
-        return '';
+      // hằng số
+      if (s.startsWith('pi', i)) {
+        output.add(math.pi.toString());
+        i += 2;
+        continue;
+      }
+      if (s.startsWith('e', i)) {
+        output.add(math.e.toString());
+        i += 1;
+        continue;
+      }
+
+      // hàm
+      if (s.startsWith('sin', i) ||
+          s.startsWith('cos', i) ||
+          s.startsWith('tan', i) ||
+          s.startsWith('sqrt', i)) {
+        if (s.startsWith('sin', i)) {
+          opStack.add('sin');
+          i += 3;
+        } else if (s.startsWith('cos', i)) {
+          opStack.add('cos');
+          i += 3;
+        } else if (s.startsWith('tan', i)) {
+          opStack.add('tan');
+          i += 3;
+        } else {
+          opStack.add('sqrt');
+          i += 4;
+        }
+        continue;
+      }
+
+      // ngoặc
+      if (ch == '(') {
+        opStack.add(ch);
+        i++;
+        continue;
+      }
+      if (ch == ')') {
+        while (opStack.isNotEmpty && opStack.last != '(') {
+          output.add(opStack.removeLast());
+        }
+        if (opStack.isEmpty) {
+          throw Exception('Mismatched ()');
+        }
+        opStack.removeLast(); // '('
+        if (opStack.isNotEmpty && isFunc(opStack.last)) {
+          output.add(opStack.removeLast());
+        }
+        i++;
+        continue;
+      }
+
+      // toán tử
+      if ('+-*/^'.contains(ch)) {
+        final o1 = ch;
+        while (opStack.isNotEmpty) {
+          final o2 = opStack.last;
+          if ('+-*/^'.contains(o2) &&
+              ((isRightAssoc(o1) && prec(o1) < prec(o2)) ||
+                  (!isRightAssoc(o1) && prec(o1) <= prec(o2)))) {
+            output.add(opStack.removeLast());
+          } else {
+            break;
+          }
+        }
+        opStack.add(o1);
+        i++;
+        continue;
+      }
+
+      throw Exception('Unknown token: $ch');
     }
+
+    while (opStack.isNotEmpty) {
+      final op = opStack.removeLast();
+      if (op == '(' || op == ')') {
+        throw Exception('Mismatched ()');
+      }
+      output.add(op);
+    }
+
+    // eval RPN
+    final stack = <double>[];
+    for (final t in output) {
+      final v = double.tryParse(t);
+      if (v != null) {
+        stack.add(v);
+        continue;
+      }
+      if (isFunc(t)) {
+        if (stack.isEmpty) throw Exception('Func args');
+        final a = stack.removeLast();
+        switch (t) {
+          case 'sin':
+            stack.add(math.sin(a));
+            break;
+          case 'cos':
+            stack.add(math.cos(a));
+            break;
+          case 'tan':
+            stack.add(math.tan(a));
+            break;
+          case 'sqrt':
+            if (a < 0) throw Exception('sqrt < 0');
+            stack.add(math.sqrt(a));
+            break;
+        }
+        continue;
+      }
+      if ('+-*/^'.contains(t)) {
+        if (stack.length < 2) throw Exception('Op args');
+        final b = stack.removeLast();
+        final a = stack.removeLast();
+        switch (t) {
+          case '+':
+            stack.add(a + b);
+            break;
+          case '-':
+            stack.add(a - b);
+            break;
+          case '*':
+            stack.add(a * b);
+            break;
+          case '/':
+            if (b == 0) throw Exception('Div0');
+            stack.add(a / b);
+            break;
+          case '^':
+            stack.add(math.pow(a, b).toDouble());
+            break;
+        }
+        continue;
+      }
+      throw Exception('Unknown RPN token: $t');
+    }
+
+    if (stack.length != 1) throw Exception('Eval error');
+    return stack.first;
   }
 }
